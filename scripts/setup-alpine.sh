@@ -43,8 +43,8 @@ EOL
 
 # Set up mirror
 cat << 'EOL' > /etc/apk/repositories
-http://mirrors.aliyun.com/alpine/v3.23/main
-http://mirrors.aliyun.com/alpine/v3.23/community
+http://mirrors.aliyun.com/alpine/v3.25/main
+http://mirrors.aliyun.com/alpine/v3.25/community
 EOL
 
 # run setup-alpine quick mode

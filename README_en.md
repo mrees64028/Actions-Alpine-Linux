@@ -11,6 +11,8 @@ Download the image file with “-sd-” in the name, use your preferred flashing
 Download the image file with “-eflasher-” in the name, use your preferred flashing tool to write the image file to the TF card, then insert the TF card into the development board. Power on the board, and it will automatically flash the system to eMMC. After flashing is complete, removing the TF card will trigger an automatic reboot and boot into the Alpine Linux system on eMMC.
 ### Customizing Alpine Linux
 - Please refer to this link: https://wiki.friendlyelec.com/wiki/index.php/Getting_Started_with_Alpine-Linux
+### Mainline kernel upgrade (NanoPi R76S)
+Boards already running this image can move from the vendor 6.1 kernel to a mainline stable kernel (7.3.x, 6.18.x) without reflashing the eMMC. Build a package with the "Mainline kernel (rk3576 / NanoPi R76S)" workflow and follow [docs/kernel-upgrade-nanopi-r76s.md](docs/kernel-upgrade-nanopi-r76s.md).
 ### Release Notes
 * 2026/12/11
     *  Bump to v3.25

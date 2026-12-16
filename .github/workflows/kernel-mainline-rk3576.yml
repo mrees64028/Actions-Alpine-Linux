@@ -1,0 +1,81 @@
+name: Mainline kernel (rk3576 / NanoPi R76S)
+
+# Builds a kernel-only update package (kernel.img + resource.img + modules)
+# for boards already flashed with this project's image. See
+# docs/kernel-upgrade-nanopi-r76s.md for how to install it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Kernel version: a series (7.3, 6.18) picks its newest stable tag; or an exact tag (7.3.9, 6.18.68)'
+        required: true
+        default: '7.3'
+      release:
+        description: 'Also publish the package as a GitHub release'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build_kernel:
+    runs-on: ubuntu-24.04
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Install build dependencies
+      env:
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq gcc-aarch64-linux-gnu build-essential bc bison flex \
+          libssl-dev libelf-dev device-tree-compiler kmod cpio rsync
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk /opt/ghc /usr/local/share/boost
+        echo "cores: $(nproc)"; df -h .
+
+    - name: Build kernel package
+      id: build
+      run: |
+        ./scripts/build-mainline-kernel.sh "${{ inputs.version }}" "$PWD/out-kernel"
+        PKG=$(cat out-kernel/PACKAGE)
+        NAME=$(basename "$PKG" .tar.gz)
+        echo "package=$PKG" >> "$GITHUB_OUTPUT"
+        echo "name=$NAME" >> "$GITHUB_OUTPUT"
+        echo "kver=$(sed -n 's/^KERNEL_RELEASE=//p' out-kernel/$NAME/VERSION)" >> "$GITHUB_OUTPUT"
+        {
+          echo "### $NAME"
+          echo '```'
+          cat out-kernel/$NAME/VERSION
+          ls -l out-kernel/$NAME
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload workflow artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.build.outputs.name }}
+        path: ${{ steps.build.outputs.package }}
+        compression-level: 0
+
+    - name: Publish release
+      if: ${{ inputs.release }}
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: kernel-${{ steps.build.outputs.kver }}-r76s
+        name: Mainline kernel ${{ steps.build.outputs.kver }} for NanoPi R76S
+        body: |
+          Kernel-only update for a NanoPi R76S running this project's Alpine image.
+          No eMMC reflash: writes the `kernel` and `resource` partitions and adds `/lib/modules/${{ steps.build.outputs.kver }}`.
+
+          ```
+          tar xzf ${{ steps.build.outputs.name }}.tar.gz
+          cd ${{ steps.build.outputs.name }}
+          ./install-kernel.sh --dry-run
+          ./install-kernel.sh
+          reboot
+          ```
+          Full guide, caveats and rollback: docs/kernel-upgrade-nanopi-r76s.md
+        files: ${{ steps.build.outputs.package }}

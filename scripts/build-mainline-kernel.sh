@@ -34,7 +34,11 @@ SDFUSE_BRANCH=kernel-6.1.y
 # First release with the board's device tree; used to backport it to older series.
 DTS_SOURCE_REF=v6.19
 DTS_SOURCE_URL=https://raw.githubusercontent.com/torvalds/linux/${DTS_SOURCE_REF}/arch/arm64/boot/dts/rockchip/rk3576-nanopi-r76s.dts
-FIRMWARE_URL=https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main
+# Tried in order. FIRMWARE_DIR may name a local linux-firmware tree to use first.
+FIRMWARE_URLS=(
+	https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main
+	https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain
+)
 FIRMWARE_FILES=(
 	rtl_nic/rtl8125a-3.fw
 	rtl_nic/rtl8125b-2.fw
@@ -196,9 +200,26 @@ rm -rf "${MODROOT}" && mkdir -p "${MODROOT}"
 "${MAKE[@]}" -s INSTALL_MOD_PATH="${MODROOT}" INSTALL_MOD_STRIP=1 modules_install
 rm -f "${MODROOT}/lib/modules/${KVER}/build" "${MODROOT}/lib/modules/${KVER}/source"
 depmod -a -b "${MODROOT}" "${KVER}"
+# No "curl --retry": it obeys Retry-After, and GitLab's rate limit asks for an hour.
+fetch_firmware() { # <file> <destination>
+	local try url vendor=${SDFUSE_DIR}/prebuilt/firmware/files/usr/lib/firmware
+	if [ -n "${FIRMWARE_DIR:-}" ] && [ -s "${FIRMWARE_DIR}/$1" ]; then
+		cp "${FIRMWARE_DIR}/$1" "$2"
+		return
+	fi
+	for try in 1 2 3; do
+		for url in "${FIRMWARE_URLS[@]}"; do
+			if curl -fsSL --connect-timeout 15 --max-time 60 "${url}/$1" -o "$2" && [ -s "$2" ]; then return 0; fi
+		done
+		[ "${try}" = 3 ] || sleep 10
+	done
+	[ -s "${vendor}/$1" ] || return 1
+	echo "warning: using FriendlyELEC's copy of firmware $1" >&2
+	cp "${vendor}/$1" "$2"
+}
 for f in "${FIRMWARE_FILES[@]}"; do
 	mkdir -p "${MODROOT}/lib/firmware/$(dirname "${f}")"
-	if ! curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors "${FIRMWARE_URL}/${f}" -o "${MODROOT}/lib/firmware/${f}"; then
+	if ! fetch_firmware "${f}" "${MODROOT}/lib/firmware/${f}"; then
 		rm -f "${MODROOT}/lib/firmware/${f}"
 		case ${f} in
 		rtl_nic/*) die "could not fetch Ethernet firmware ${f}" ;;

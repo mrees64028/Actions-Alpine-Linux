@@ -198,8 +198,13 @@ rm -f "${MODROOT}/lib/modules/${KVER}/build" "${MODROOT}/lib/modules/${KVER}/sou
 depmod -a -b "${MODROOT}" "${KVER}"
 for f in "${FIRMWARE_FILES[@]}"; do
 	mkdir -p "${MODROOT}/lib/firmware/$(dirname "${f}")"
-	curl -fsSL "${FIRMWARE_URL}/${f}" -o "${MODROOT}/lib/firmware/${f}" \
-		|| { echo "warning: could not fetch firmware ${f}" >&2; rm -f "${MODROOT}/lib/firmware/${f}"; }
+	if ! curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors "${FIRMWARE_URL}/${f}" -o "${MODROOT}/lib/firmware/${f}"; then
+		rm -f "${MODROOT}/lib/firmware/${f}"
+		case ${f} in
+		rtl_nic/*) die "could not fetch Ethernet firmware ${f}" ;;
+		*) echo "warning: could not fetch firmware ${f}" >&2 ;;
+		esac
+	fi
 done
 # Relative to /lib, so unpacking also works where /lib is a symlink (merged /usr).
 tar -C "${MODROOT}/lib" --owner=0 --group=0 -czf "${STAGE}/modules.tar.gz" modules firmware

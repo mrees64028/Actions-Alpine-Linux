@@ -117,7 +117,8 @@ Expect `3.25.1` and still `6.1.141`. You can stop here.
 - [ ] An Ethernet cable from the PC straight to the R76S
 - [ ] On the PC, the package from the
       [`kernel-7.3.11-r76s` release](https://github.com/mrees64028/Actions-Alpine-Linux/releases/tag/kernel-7.3.11-r76s):
-      **`kernel-7.3.11-nanopi-r76s.tar.gz`**. Leave it packed.
+      **`kernel-7.3.11-nanopi-r76s.tar.gz`**. Leave it packed. Download it fresh: the
+      first uploads of 7.3.9 and 7.3.11 had a broken installer.
 
 While the R76S still has internet, install the one extra tool you need on it:
 
@@ -253,7 +254,8 @@ ls -lh /root/kernel-7.3.11-nanopi-r76s.tar.gz
 
 ## B6. Install
 
-On the R76S, with the TF card **removed**.
+On the R76S, with the TF card **removed**. (With both present, the installer stops
+and says that it found the partition twice.)
 
 **1. Unpack:**
 

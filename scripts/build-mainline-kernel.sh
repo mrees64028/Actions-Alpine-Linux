@@ -20,6 +20,7 @@
 #   SDFUSE_DIR    existing checkout of friendlyarm/sd-fuse_rk3576 (cloned if unset)
 #   WORK_DIR      where sources are cloned/built (default: <output-dir>/work)
 #   JOBS          make -j value (default: nproc)
+#   CONFIG_ONLY   1 = stop after configuring (checks kernel.config quickly)
 #   CROSS_COMPILE default aarch64-linux-gnu- on non-arm64 hosts
 #
 set -euo pipefail
@@ -33,7 +34,11 @@ SDFUSE_BRANCH=kernel-6.1.y
 # First release with the board's device tree; used to backport it to older series.
 DTS_SOURCE_REF=v6.19
 DTS_SOURCE_URL=https://raw.githubusercontent.com/torvalds/linux/${DTS_SOURCE_REF}/arch/arm64/boot/dts/rockchip/rk3576-nanopi-r76s.dts
-FIRMWARE_URL=https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main
+# Tried in order. FIRMWARE_DIR may name a local linux-firmware tree to use first.
+FIRMWARE_URLS=(
+	https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main
+	https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain
+)
 FIRMWARE_FILES=(
 	rtl_nic/rtl8125a-3.fw
 	rtl_nic/rtl8125b-2.fw
@@ -135,19 +140,27 @@ done
 	scripts/kconfig/merge_config.sh -m .config "${PLAT_DIR}/kernel.config" >/dev/null)
 "${MAKE[@]}" -s olddefconfig
 
-# Fail early if something the boot path depends on was dropped by Kconfig.
+# Kconfig silently drops options whose dependencies are not met. Report every one
+# (built in or module), and refuse to build a kernel that can't boot or can't NAT.
 missing=()
-for sym in $(grep -oP '^CONFIG_\w+(?==y)' "${PLAT_DIR}/kernel.config"); do
-	grep -qx "${sym}=y" "${WORK_DIR}/linux/.config" || missing+=("${sym}")
-done
+while IFS='=' read -r sym want; do
+	got=$(sed -n "s/^${sym}=//p" "${WORK_DIR}/linux/.config")
+	if [ -z "${got}" ] || { [ "${want}" = y ] && [ "${got}" != y ]; }; then
+		missing+=("${sym} (wanted ${want}, got ${got:-n})")
+	fi
+done < <(grep -E '^CONFIG_[A-Za-z0-9_]+=[ym]$' "${PLAT_DIR}/kernel.config")
 if [ ${#missing[@]} -gt 0 ]; then
-	echo "warning: these options from kernel.config are not =y in ${TAG}:" >&2
+	echo "warning: options from kernel.config that ${TAG} did not accept:" >&2
 	printf '  %s\n' "${missing[@]}" >&2
-	for crit in CONFIG_MMC_SDHCI_OF_DWCMSHC CONFIG_EXT4_FS CONFIG_OVERLAY_FS CONFIG_BLK_DEV_INITRD \
-		CONFIG_SERIAL_8250_DW CONFIG_CLK_RK3576 CONFIG_R8169 CONFIG_PCIE_ROCKCHIP_DW_HOST; do
-		grep -qx "${crit}" <<< "$(printf '%s\n' "${missing[@]}")" && die "${crit} is required for booting"
+	for crit in MMC_SDHCI_OF_DWCMSHC EXT4_FS OVERLAY_FS BLK_DEV_INITRD SERIAL_8250_DW CLK_RK3576 \
+		R8169 PCIE_ROCKCHIP_DW_HOST NF_NAT NFT_MASQ NFT_COMPAT IP_NF_NAT NETFILTER_XT_TARGET_MASQUERADE \
+		BRIDGE VLAN_8021Q PPPOE WIREGUARD; do
+		for m in "${missing[@]}"; do
+			[ "${m%% *}" != "CONFIG_${crit}" ] || die "CONFIG_${crit} is required"
+		done
 	done
 fi
+[ "${CONFIG_ONLY:-0}" = 0 ] || { log "CONFIG_ONLY set, stopping"; exit 0; }
 
 # --- build ----------------------------------------------------------------------
 log "Building Image, modules and ${DTB} with ${JOBS} jobs"
@@ -187,12 +200,35 @@ rm -rf "${MODROOT}" && mkdir -p "${MODROOT}"
 "${MAKE[@]}" -s INSTALL_MOD_PATH="${MODROOT}" INSTALL_MOD_STRIP=1 modules_install
 rm -f "${MODROOT}/lib/modules/${KVER}/build" "${MODROOT}/lib/modules/${KVER}/source"
 depmod -a -b "${MODROOT}" "${KVER}"
+# No "curl --retry": it obeys Retry-After, and GitLab's rate limit asks for an hour.
+fetch_firmware() { # <file> <destination>
+	local try url vendor=${SDFUSE_DIR}/prebuilt/firmware/files/usr/lib/firmware
+	if [ -n "${FIRMWARE_DIR:-}" ] && [ -s "${FIRMWARE_DIR}/$1" ]; then
+		cp "${FIRMWARE_DIR}/$1" "$2"
+		return
+	fi
+	for try in 1 2 3; do
+		for url in "${FIRMWARE_URLS[@]}"; do
+			if curl -fsSL --connect-timeout 15 --max-time 60 "${url}/$1" -o "$2" && [ -s "$2" ]; then return 0; fi
+		done
+		[ "${try}" = 3 ] || sleep 10
+	done
+	[ -s "${vendor}/$1" ] || return 1
+	echo "warning: using FriendlyELEC's copy of firmware $1" >&2
+	cp "${vendor}/$1" "$2"
+}
 for f in "${FIRMWARE_FILES[@]}"; do
 	mkdir -p "${MODROOT}/lib/firmware/$(dirname "${f}")"
-	curl -fsSL "${FIRMWARE_URL}/${f}" -o "${MODROOT}/lib/firmware/${f}" \
-		|| { echo "warning: could not fetch firmware ${f}" >&2; rm -f "${MODROOT}/lib/firmware/${f}"; }
+	if ! fetch_firmware "${f}" "${MODROOT}/lib/firmware/${f}"; then
+		rm -f "${MODROOT}/lib/firmware/${f}"
+		case ${f} in
+		rtl_nic/*) die "could not fetch Ethernet firmware ${f}" ;;
+		*) echo "warning: could not fetch firmware ${f}" >&2 ;;
+		esac
+	fi
 done
-tar -C "${MODROOT}" --owner=0 --group=0 -czf "${STAGE}/modules.tar.gz" lib
+# Relative to /lib, so unpacking also works where /lib is a symlink (merged /usr).
+tar -C "${MODROOT}/lib" --owner=0 --group=0 -czf "${STAGE}/modules.tar.gz" modules firmware
 
 # --- metadata ---------------------------------------------------------------------
 cp "${WORK_DIR}/linux/.config" "${STAGE}/config-${KVER}"
@@ -201,8 +237,8 @@ chmod 755 "${STAGE}/install-kernel.sh"
 cat > "${STAGE}/VERSION" << EOF
 KERNEL_RELEASE=${KVER}
 KERNEL_TAG=${TAG}
-BOARD=FriendlyElec NanoPi R76S (rk3576)
-DTS=${DTS_NOTE}
+BOARD='FriendlyElec NanoPi R76S (rk3576)'
+DTS='${DTS_NOTE}'
 BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
 (cd "${STAGE}" && sha256sum kernel.img resource.img modules.tar.gz "${DTB}" "config-${KVER}" install-kernel.sh VERSION > SHA256SUMS)

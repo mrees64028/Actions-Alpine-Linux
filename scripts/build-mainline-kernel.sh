@@ -20,6 +20,7 @@
 #   SDFUSE_DIR    existing checkout of friendlyarm/sd-fuse_rk3576 (cloned if unset)
 #   WORK_DIR      where sources are cloned/built (default: <output-dir>/work)
 #   JOBS          make -j value (default: nproc)
+#   CONFIG_ONLY   1 = stop after configuring (checks kernel.config quickly)
 #   CROSS_COMPILE default aarch64-linux-gnu- on non-arm64 hosts
 #
 set -euo pipefail
@@ -135,19 +136,27 @@ done
 	scripts/kconfig/merge_config.sh -m .config "${PLAT_DIR}/kernel.config" >/dev/null)
 "${MAKE[@]}" -s olddefconfig
 
-# Fail early if something the boot path depends on was dropped by Kconfig.
+# Kconfig silently drops options whose dependencies are not met. Report every one
+# (built in or module), and refuse to build a kernel that can't boot or can't NAT.
 missing=()
-for sym in $(grep -oP '^CONFIG_\w+(?==y)' "${PLAT_DIR}/kernel.config"); do
-	grep -qx "${sym}=y" "${WORK_DIR}/linux/.config" || missing+=("${sym}")
-done
+while IFS='=' read -r sym want; do
+	got=$(sed -n "s/^${sym}=//p" "${WORK_DIR}/linux/.config")
+	if [ -z "${got}" ] || { [ "${want}" = y ] && [ "${got}" != y ]; }; then
+		missing+=("${sym} (wanted ${want}, got ${got:-n})")
+	fi
+done < <(grep -E '^CONFIG_[A-Za-z0-9_]+=[ym]$' "${PLAT_DIR}/kernel.config")
 if [ ${#missing[@]} -gt 0 ]; then
-	echo "warning: these options from kernel.config are not =y in ${TAG}:" >&2
+	echo "warning: options from kernel.config that ${TAG} did not accept:" >&2
 	printf '  %s\n' "${missing[@]}" >&2
-	for crit in CONFIG_MMC_SDHCI_OF_DWCMSHC CONFIG_EXT4_FS CONFIG_OVERLAY_FS CONFIG_BLK_DEV_INITRD \
-		CONFIG_SERIAL_8250_DW CONFIG_CLK_RK3576 CONFIG_R8169 CONFIG_PCIE_ROCKCHIP_DW_HOST; do
-		grep -qx "${crit}" <<< "$(printf '%s\n' "${missing[@]}")" && die "${crit} is required for booting"
+	for crit in MMC_SDHCI_OF_DWCMSHC EXT4_FS OVERLAY_FS BLK_DEV_INITRD SERIAL_8250_DW CLK_RK3576 \
+		R8169 PCIE_ROCKCHIP_DW_HOST NF_NAT NFT_MASQ NFT_COMPAT IP_NF_NAT NETFILTER_XT_TARGET_MASQUERADE \
+		BRIDGE VLAN_8021Q PPPOE WIREGUARD; do
+		for m in "${missing[@]}"; do
+			[ "${m%% *}" != "CONFIG_${crit}" ] || die "CONFIG_${crit} is required"
+		done
 	done
 fi
+[ "${CONFIG_ONLY:-0}" = 0 ] || { log "CONFIG_ONLY set, stopping"; exit 0; }
 
 # --- build ----------------------------------------------------------------------
 log "Building Image, modules and ${DTB} with ${JOBS} jobs"
@@ -192,7 +201,8 @@ for f in "${FIRMWARE_FILES[@]}"; do
 	curl -fsSL "${FIRMWARE_URL}/${f}" -o "${MODROOT}/lib/firmware/${f}" \
 		|| { echo "warning: could not fetch firmware ${f}" >&2; rm -f "${MODROOT}/lib/firmware/${f}"; }
 done
-tar -C "${MODROOT}" --owner=0 --group=0 -czf "${STAGE}/modules.tar.gz" lib
+# Relative to /lib, so unpacking also works where /lib is a symlink (merged /usr).
+tar -C "${MODROOT}/lib" --owner=0 --group=0 -czf "${STAGE}/modules.tar.gz" modules firmware
 
 # --- metadata ---------------------------------------------------------------------
 cp "${WORK_DIR}/linux/.config" "${STAGE}/config-${KVER}"
@@ -201,8 +211,8 @@ chmod 755 "${STAGE}/install-kernel.sh"
 cat > "${STAGE}/VERSION" << EOF
 KERNEL_RELEASE=${KVER}
 KERNEL_TAG=${TAG}
-BOARD=FriendlyElec NanoPi R76S (rk3576)
-DTS=${DTS_NOTE}
+BOARD='FriendlyElec NanoPi R76S (rk3576)'
+DTS='${DTS_NOTE}'
 BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
 (cd "${STAGE}" && sha256sum kernel.img resource.img modules.tar.gz "${DTB}" "config-${KVER}" install-kernel.sh VERSION > SHA256SUMS)
